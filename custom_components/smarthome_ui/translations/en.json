@@ -812,6 +812,16 @@
           "description": "Not again if the last call did the same (e.g. the morning time after it got light earlier)."
         }
       }
+    },
+    "run_routine": {
+      "name": "Run routine",
+      "description": "Switches off what is chosen in the dashboard for 'Gute Nacht' or 'Alle weg' (only what is on; covers close).",
+      "fields": {
+        "routine": {
+          "name": "Routine",
+          "description": "Good night or everybody gone."
+        }
+      }
     }
   },
   "exceptions": {
@@ -875,6 +885,12 @@
       "options": {
         "open": "Open",
         "close": "Close"
+      }
+    },
+    "routine": {
+      "options": {
+        "night": "Good night",
+        "away": "Everybody gone"
       }
     }
   },

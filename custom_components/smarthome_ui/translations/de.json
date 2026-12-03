@@ -812,6 +812,16 @@
           "description": "Nicht noch einmal, wenn der letzte Aufruf dasselbe getan hat (z. B. die Morgen-Uhrzeit, nachdem es schon früher hell wurde)."
         }
       }
+    },
+    "run_routine": {
+      "name": "Routine ausführen",
+      "description": "Schaltet aus, was im Dashboard für „Gute Nacht“ bzw. „Alle weg“ gewählt ist (nur, was an ist; Rollläden fahren zu).",
+      "fields": {
+        "routine": {
+          "name": "Routine",
+          "description": "Gute Nacht oder Alle weg."
+        }
+      }
     }
   },
   "exceptions": {
@@ -875,6 +885,12 @@
       "options": {
         "open": "Öffnen",
         "close": "Schließen"
+      }
+    },
+    "routine": {
+      "options": {
+        "night": "Gute Nacht",
+        "away": "Alle weg"
       }
     }
   },

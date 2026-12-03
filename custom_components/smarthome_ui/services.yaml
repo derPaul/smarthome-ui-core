@@ -88,3 +88,14 @@ windows_move:
       default: true
       selector:
         boolean:
+
+run_routine:
+  fields:
+    routine:
+      required: true
+      selector:
+        select:
+          options:
+            - night
+            - away
+          translation_key: routine

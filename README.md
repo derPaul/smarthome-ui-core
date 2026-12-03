@@ -381,6 +381,19 @@ Dashboard als **neues Gerät** – 14 Tage lang oder bis sie eingerichtet oder �
   von selbst zu Fenstern mit eigenem Morgens/Abends. Geräte von Core selbst (Fenster, Displays) zählen ab
   0.56 nicht als neu.
 
+## Routinen „Gute Nacht“ und „Alle weg“ (ab 0.58)
+
+Im Dashboard legst du je Routine fest, was ausgeschaltet wird – Lichter, Steckdosen, Ventilatoren, Fernseher und
+Lautsprecher, Rollläden (fahren zu). Ausgeführt wird nur, was gerade an ist.
+
+- **Gute Nacht** – zu einer Uhrzeit (wenn eingeschaltet, nur wenn jemand zuhause ist), aus dem Gute-Nacht-Check im
+  Dashboard oder per Dienst.
+- **Alle weg** – sobald niemand mehr zuhause ist (Personen) und das eine Weile bleibt (Standard 10 Minuten); kommt
+  vorher jemand zurück, entfällt sie.
+- Dienst `smarthome_ui.run_routine` (`routine`: `night` oder `away`) – z. B. für Siri, Szenen oder eigene Automationen;
+  gibt zurück, was ausgeschaltet wurde.
+- Anfangs aus; Heizung (Thermostate) wird bewusst nicht ausgeschaltet.
+
 ## Fenster (ab 0.55)
 
 Jedes Fenster ist ein eigenes Gerät („Fenster Arbeitszimmer“) im passenden Bereich. Jeder Rollladen
@@ -894,6 +907,9 @@ actions:
 | `smarthome_ui/windows/set` | Fenster anlegen (ohne `window_id`) oder ändern (`name`, `area_id`, `cover`, `contact`, `lock`, `door`, `orientation`, `auto`) |
 | `smarthome_ui/windows/remove` | Fenster entfernen (`window_id`) |
 | `smarthome_ui/windows/clean` | Fenster geputzt (`window_ids`) |
+| `smarthome_ui/routines/info` | Routinen `night`/`away` mit `enabled`, `time_on`, `at`, `delay`, `entities`, `pending` (gerade an), `last` |
+| `smarthome_ui/routines/set` | `routine` und zu ändernde Werte |
+| `smarthome_ui/routines/run` | `routine` jetzt ausführen (Antwort mit `switched`) |
 | `smarthome_ui/windows/settings` | Automatiken (`morning`, `morning_weekend`, `morning_on`, `evening_on`, `evening_offset`, `heat_on`, `heat_temp`, `heat_position`, `lockout`, `winter`, `outdoor`, `clean_days`, ab 0.56 `trigger` time/dark, `dark_sensor`, `dark_delay` Minuten, `stagger` Sekunden) |
 | `smarthome_ui/notify/log_action` | Aktion einer Mitteilung nachträglich auslösen (`log_id`, `action`) – wie am Handy getippt |
 | `smarthome_ui/mower/settings` | Mähplan eines Mähers (`plan` je Monat, `interval`, `freq` je Fläche) |

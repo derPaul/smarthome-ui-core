@@ -40,6 +40,7 @@ from .const import (
     CHORES_INTERVAL,
     DOMAIN,
     SERVICE_AREA_MOWED,
+    SERVICE_RUN_ROUTINE,
     SERVICE_TASK_DONE,
     SERVICE_TASK_REOPEN,
     SERVICE_TEST_NOTIFY,
@@ -69,6 +70,7 @@ from .planner import PlannerManager
 from .plants import PlantManager
 from .presence_sim import PresenceSim
 from .report import WeeklyReport
+from .routines import ROUTINES, Routines
 from .security import Security
 from .setup_devices import TYPES as SETUP_TYPES, add_device, suggest_devices
 from .store import CoreStore
@@ -132,6 +134,7 @@ class CoreRuntime:
     guard: Guard
     windows: Windows
     newdev: NewDevices
+    routines: Routines
 
     def robots(self) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
         """Return mowers and vacuums with their planner state (for the dashboard)."""
@@ -296,6 +299,19 @@ async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
         supports_response=SupportsResponse.OPTIONAL,
     )
 
+    async def run_routine(call: ServiceCall) -> dict[str, Any]:
+        # "Gute Nacht" / "Alle weg" from automations, scenes or Siri
+        done = await _runtime(hass).routines.async_run(call.data["routine"], "service")
+        return {"switched": done}
+
+    hass.services.async_register(
+        DOMAIN,
+        SERVICE_RUN_ROUTINE,
+        run_routine,
+        schema=vol.Schema({vol.Required("routine"): vol.In(list(ROUTINES))}),
+        supports_response=SupportsResponse.OPTIONAL,
+    )
+
     async def test_notify(call: ServiceCall) -> None:
         engine = _runtime(hass).engine
         if not engine.send(
@@ -362,6 +378,9 @@ async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
         ws_notify_log,
         ws_notify_log_action,
         ws_windows_info,
+        ws_routines_info,
+        ws_routines_set,
+        ws_routines_run,
         ws_windows_set,
         ws_windows_remove,
         ws_windows_clean,
@@ -513,6 +532,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: CoreConfigEntry) -> bool
         Guard(hass, store, guard_notify),
         Windows(hass, store),
         NewDevices(hass, store, presence_sim),
+        Routines(hass, store, lambda: entry.runtime_data.security.home_count()),
     )
     rt = entry.runtime_data
     # morning and evening: left to the presence simulation (and so the holiday mode) only for the
@@ -627,6 +647,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: CoreConfigEntry) -> bool
     entry.runtime_data.vacation.async_setup()
     entry.runtime_data.guard.async_setup()
     entry.runtime_data.windows.async_setup()
+    entry.runtime_data.routines.async_setup()
     entry.runtime_data.newdev.async_setup()
 
     # tasks from the definitions: again after every change of the data and every quarter hour
@@ -732,6 +753,7 @@ async def async_unload_entry(hass: HomeAssistant, entry: CoreConfigEntry) -> boo
     entry.runtime_data.vacation.async_stop()
     entry.runtime_data.guard.async_stop()
     entry.runtime_data.windows.async_stop()
+    entry.runtime_data.routines.async_stop()
     entry.runtime_data.newdev.async_stop()
     entry.runtime_data.displays.async_shutdown()
     await entry.runtime_data.store.async_flush()
@@ -835,6 +857,7 @@ def _state(runtime: CoreRuntime) -> dict[str, Any]:
             "notify_log",
             "windows",
             "newdev",
+            "routines",
         ],
         "own_tasks": store.own_tasks,
         "waste": {
@@ -1743,6 +1766,54 @@ async def ws_vacation_set(
         elif msg.get("settings"):
             vac.set_settings(msg["settings"])
         connection.send_result(msg["id"], vac.info())
+
+
+@websocket_api.websocket_command({vol.Required("type"): "smarthome_ui/routines/info"})
+@callback
+def ws_routines_info(
+    hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]
+) -> None:
+    """Return the routines "Gute Nacht" and "Alle weg"."""
+    if (runtime := _ws_runtime(connection, msg)) is not None:
+        connection.send_result(msg["id"], runtime.routines.info())
+
+
+@websocket_api.websocket_command(
+    {
+        vol.Required("type"): "smarthome_ui/routines/set",
+        vol.Required("routine"): vol.In(list(ROUTINES)),
+        vol.Optional("enabled"): bool,
+        vol.Optional("time_on"): bool,
+        vol.Optional("at"): str,
+        vol.Optional("delay"): vol.All(vol.Coerce(int), vol.Range(min=0, max=240)),
+        vol.Optional("entities"): [str],
+    }
+)
+@callback
+def ws_routines_set(
+    hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]
+) -> None:
+    """Change a routine (what it switches off, when it runs)."""
+    if (runtime := _ws_runtime(connection, msg)) is not None:
+        values = {k: v for k, v in msg.items() if k not in ("id", "type", "routine")}
+        runtime.routines.set(msg["routine"], values)
+        connection.send_result(msg["id"], runtime.routines.info())
+
+
+@websocket_api.websocket_command(
+    {
+        vol.Required("type"): "smarthome_ui/routines/run",
+        vol.Required("routine"): vol.In(list(ROUTINES)),
+    }
+)
+@websocket_api.async_response
+async def ws_routines_run(
+    hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]
+) -> None:
+    """Run a routine now."""
+    if (runtime := _ws_runtime(connection, msg)) is not None:
+        done = await runtime.routines.async_run(msg["routine"], "dashboard")
+        connection.send_result(msg["id"], {**runtime.routines.info(), "switched": done})
 
 
 @websocket_api.websocket_command({vol.Required("type"): "smarthome_ui/notify/log"})
