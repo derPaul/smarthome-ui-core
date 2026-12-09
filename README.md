@@ -394,6 +394,19 @@ Lautsprecher, Rollläden (fahren zu). Ausgeführt wird nur, was gerade an ist.
   gibt zurück, was ausgeschaltet wurde.
 - Anfangs aus; Heizung (Thermostate) wird bewusst nicht ausgeschaltet.
 
+## Lichtprogramme (ab 0.59)
+
+Für einzelne Lichter – etwa den Weihnachtsbaum oder eine Lichterkette – legst du im Dashboard fest, wie sie jeden
+Tag aussehen sollen:
+
+- **Reihenfolge** – eine Liste von Schritten; jeden Tag kommt der nächste dran (nach dem Datum, also auch nach einem
+  Neustart in der richtigen Reihenfolge).
+- **Je Wochentag** – Montag bis Sonntag je ein Schritt; ein leerer Tag lässt das Licht, wie es ist.
+- Ein Schritt ist ein **Effekt** des Lichts (z. B. Funkeln, Kerze), eine **Farbe** mit Helligkeit oder eine
+  **Szene**.
+- Angewendet wird bei jedem Einschalten – egal ob per Automation, Hue-App oder Dashboard – und um Mitternacht, wenn
+  das Licht gerade an ist (abschaltbar). Wann es an- und ausgeht, bestimmen weiter deine Automationen.
+
 ## Fenster (ab 0.55)
 
 Jedes Fenster ist ein eigenes Gerät („Fenster Arbeitszimmer“) im passenden Bereich. Jeder Rollladen
@@ -910,6 +923,10 @@ actions:
 | `smarthome_ui/routines/info` | Routinen `night`/`away` mit `enabled`, `time_on`, `at`, `delay`, `entities`, `pending` (gerade an), `last` |
 | `smarthome_ui/routines/set` | `routine` und zu ändernde Werte |
 | `smarthome_ui/routines/run` | `routine` jetzt ausführen (Antwort mit `switched`) |
+| `smarthome_ui/lightprog/info` | Lichtprogramme je `light.*`: `enabled`, `mode` (`rotate`/`weekday`), `steps`, `week`, `midnight`, `last`, `step_today`, `step_tomorrow` |
+| `smarthome_ui/lightprog/set` | `entity_id` und zu ändernde Werte; Schritt: `{kind: effect, effect}`, `{kind: color, rgb: [r,g,b]}` oder `{kind: scene, scene}`, jeweils optional `brightness` (1–100) und `label` |
+| `smarthome_ui/lightprog/remove` | Programm eines Lichts löschen |
+| `smarthome_ui/lightprog/apply` | Schritt von heute anwenden (nur wenn an) oder mit `step` ausprobieren (schaltet ein) |
 | `smarthome_ui/windows/settings` | Automatiken (`morning`, `morning_weekend`, `morning_on`, `evening_on`, `evening_offset`, `heat_on`, `heat_temp`, `heat_position`, `lockout`, `winter`, `outdoor`, `clean_days`, ab 0.56 `trigger` time/dark, `dark_sensor`, `dark_delay` Minuten, `stagger` Sekunden) |
 | `smarthome_ui/notify/log_action` | Aktion einer Mitteilung nachträglich auslösen (`log_id`, `action`) – wie am Handy getippt |
 | `smarthome_ui/mower/settings` | Mähplan eines Mähers (`plan` je Monat, `interval`, `freq` je Fläche) |

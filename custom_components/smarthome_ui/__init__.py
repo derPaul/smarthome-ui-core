@@ -59,6 +59,7 @@ from .forecast import Forecasts
 from .grocery import Grocery
 from .guard import Guard
 from .history import HistoryKeeper
+from .lightprog import MODES as LIGHTPROG_MODES, LightPrograms
 from .lights import LightSettings, suggest as suggest_lights, tag_automations
 from .lists import PAGES as LIST_PAGES, VALUES as LIST_VALUES, PageLists
 from .mailbox import Mailbox
@@ -135,6 +136,7 @@ class CoreRuntime:
     windows: Windows
     newdev: NewDevices
     routines: Routines
+    lightprog: LightPrograms
 
     def robots(self) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
         """Return mowers and vacuums with their planner state (for the dashboard)."""
@@ -381,6 +383,10 @@ async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
         ws_routines_info,
         ws_routines_set,
         ws_routines_run,
+        ws_lightprog_info,
+        ws_lightprog_set,
+        ws_lightprog_remove,
+        ws_lightprog_apply,
         ws_windows_set,
         ws_windows_remove,
         ws_windows_clean,
@@ -533,6 +539,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: CoreConfigEntry) -> bool
         Windows(hass, store),
         NewDevices(hass, store, presence_sim),
         Routines(hass, store, lambda: entry.runtime_data.security.home_count()),
+        LightPrograms(hass, store),
     )
     rt = entry.runtime_data
     # morning and evening: left to the presence simulation (and so the holiday mode) only for the
@@ -648,6 +655,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: CoreConfigEntry) -> bool
     entry.runtime_data.guard.async_setup()
     entry.runtime_data.windows.async_setup()
     entry.runtime_data.routines.async_setup()
+    entry.runtime_data.lightprog.async_setup()
     entry.runtime_data.newdev.async_setup()
 
     # tasks from the definitions: again after every change of the data and every quarter hour
@@ -754,6 +762,7 @@ async def async_unload_entry(hass: HomeAssistant, entry: CoreConfigEntry) -> boo
     entry.runtime_data.guard.async_stop()
     entry.runtime_data.windows.async_stop()
     entry.runtime_data.routines.async_stop()
+    entry.runtime_data.lightprog.async_stop()
     entry.runtime_data.newdev.async_stop()
     entry.runtime_data.displays.async_shutdown()
     await entry.runtime_data.store.async_flush()
@@ -858,6 +867,7 @@ def _state(runtime: CoreRuntime) -> dict[str, Any]:
             "windows",
             "newdev",
             "routines",
+            "lightprog",
         ],
         "own_tasks": store.own_tasks,
         "waste": {
@@ -1814,6 +1824,71 @@ async def ws_routines_run(
     if (runtime := _ws_runtime(connection, msg)) is not None:
         done = await runtime.routines.async_run(msg["routine"], "dashboard")
         connection.send_result(msg["id"], {**runtime.routines.info(), "switched": done})
+
+
+@websocket_api.websocket_command({vol.Required("type"): "smarthome_ui/lightprog/info"})
+@callback
+def ws_lightprog_info(
+    hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]
+) -> None:
+    """Return the light programs (daily effect, colour or scene per light)."""
+    if (runtime := _ws_runtime(connection, msg)) is not None:
+        connection.send_result(msg["id"], runtime.lightprog.info())
+
+
+@websocket_api.websocket_command(
+    {
+        vol.Required("type"): "smarthome_ui/lightprog/set",
+        vol.Required("entity_id"): vol.All(str, vol.Match(r"^light\.")),
+        vol.Optional("enabled"): bool,
+        vol.Optional("midnight"): bool,
+        vol.Optional("mode"): vol.In(list(LIGHTPROG_MODES)),
+        vol.Optional("steps"): [dict],
+        vol.Optional("week"): [vol.Any(dict, None)],
+    }
+)
+@callback
+def ws_lightprog_set(
+    hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]
+) -> None:
+    """Create or change a light's program."""
+    if (runtime := _ws_runtime(connection, msg)) is not None:
+        values = {k: v for k, v in msg.items() if k not in ("id", "type", "entity_id")}
+        runtime.lightprog.set(msg["entity_id"], values)
+        connection.send_result(msg["id"], runtime.lightprog.info())
+
+
+@websocket_api.websocket_command(
+    {vol.Required("type"): "smarthome_ui/lightprog/remove", vol.Required("entity_id"): str}
+)
+@callback
+def ws_lightprog_remove(
+    hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]
+) -> None:
+    """Delete a light's program."""
+    if (runtime := _ws_runtime(connection, msg)) is not None:
+        runtime.lightprog.remove(msg["entity_id"])
+        connection.send_result(msg["id"], runtime.lightprog.info())
+
+
+@websocket_api.websocket_command(
+    {
+        vol.Required("type"): "smarthome_ui/lightprog/apply",
+        vol.Required("entity_id"): str,
+        vol.Optional("step"): dict,
+    }
+)
+@websocket_api.async_response
+async def ws_lightprog_apply(
+    hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]
+) -> None:
+    """Apply today's step now, or try a step out (switches the light on)."""
+    if (runtime := _ws_runtime(connection, msg)) is not None:
+        trial = msg.get("step")
+        step = await runtime.lightprog.async_apply(
+            msg["entity_id"], "dashboard", trial, force=trial is not None
+        )
+        connection.send_result(msg["id"], {**runtime.lightprog.info(), "applied": step})
 
 
 @websocket_api.websocket_command({vol.Required("type"): "smarthome_ui/notify/log"})
