@@ -40,6 +40,14 @@ blueprint:
           default: []
           selector:
             action:
+        double_1:
+          name: Doppelt drücken
+          description: >-
+            Zweimal kurz hintereinander. Ist hier etwas eingetragen, wartet ein einfaches kurzes
+            Drücken dieser Taste kurz ab (Zeitfenster unter „Erweitert“), ob ein zweites folgt.
+          default: []
+          selector:
+            action:
     taste_2:
       name: "Taste 2 (Hue Dimmer: Heller)"
       icon: mdi:numeric-2-box-outline
@@ -64,6 +72,14 @@ blueprint:
             action:
         hold_2:
           name: Gedrückt halten (wiederholt)
+          default: []
+          selector:
+            action:
+        double_2:
+          name: Doppelt drücken
+          description: >-
+            Zweimal kurz hintereinander. Ist hier etwas eingetragen, wartet ein einfaches kurzes
+            Drücken dieser Taste kurz ab (Zeitfenster unter „Erweitert“), ob ein zweites folgt.
           default: []
           selector:
             action:
@@ -94,6 +110,14 @@ blueprint:
           default: []
           selector:
             action:
+        double_3:
+          name: Doppelt drücken
+          description: >-
+            Zweimal kurz hintereinander. Ist hier etwas eingetragen, wartet ein einfaches kurzes
+            Drücken dieser Taste kurz ab (Zeitfenster unter „Erweitert“), ob ein zweites folgt.
+          default: []
+          selector:
+            action:
     taste_4:
       name: "Taste 4 (Hue Dimmer: Aus)"
       icon: mdi:numeric-4-box-outline
@@ -118,6 +142,14 @@ blueprint:
             action:
         hold_4:
           name: Gedrückt halten (wiederholt)
+          default: []
+          selector:
+            action:
+        double_4:
+          name: Doppelt drücken
+          description: >-
+            Zweimal kurz hintereinander. Ist hier etwas eingetragen, wartet ein einfaches kurzes
+            Drücken dieser Taste kurz ab (Zeitfenster unter „Erweitert“), ob ein zweites folgt.
           default: []
           selector:
             action:
@@ -164,6 +196,16 @@ blueprint:
           selector:
             text:
               multiple: true
+        double_window:
+          name: Zeitfenster für „doppelt drücken“
+          description: So lange wartet ein kurzes Drücken auf ein zweites (nur bei Tasten mit Doppeldruck).
+          default: 500
+          selector:
+            number:
+              min: 200
+              max: 1500
+              step: 50
+              unit_of_measurement: ms
 
 mode: queued
 max: 10
@@ -200,6 +242,11 @@ variables:
   short_types: !input short_types
   long_types: !input long_types
   hold_types: !input hold_types
+  double_window: !input double_window
+  double_1: !input double_1
+  double_2: !input double_2
+  double_3: !input double_3
+  double_4: !input double_4
   # Zigbee2MQTT: Aktion wie on_press_release / up_hold / off_hold_release
   # Ereignis-Entität: event_type wie short_release / long_press / repeat
   press: >-
@@ -213,6 +260,13 @@ variables:
        else 'long' if press.endswith('_hold_release') else 'hold' if press.endswith('_hold') else '' }}
     {%- else %}{{ 'short' if press in short_types else 'long' if press in long_types
        else 'hold' if press in hold_types else '' }}{% endif %}
+  # Taste mit Doppeldruck: ein kurzes Drücken wartet, ob ein zweites folgt
+  has_double: >-
+    {{ {'b1': double_1, 'b2': double_2, 'b3': double_3, 'b4': double_4}.get(button, []) | length > 0 }}
+  # zweites Drücken eines Doppeldrucks: der Lauf davor hat ihn schon erledigt (läuft eingereiht hinterher)
+  recent: >-
+    {% set last = this.attributes.last_triggered if this is defined and this.attributes is defined else none %}
+    {{ last is not none and (now() - last).total_seconds() < double_window / 1000 + 0.8 }}
   # nur frische Ereignisse (der Zustand ist der Zeitpunkt): ein Neustart stellt den letzten wieder her
   fresh: >-
     {% if trigger.id == 'z2m' %}true{% else %}{% set t = as_datetime(trigger.to_state.state) %}
@@ -223,6 +277,74 @@ conditions:
     value_template: "{{ button != '' and kind != '' and fresh }}"
 
 actions:
+  - if:
+      - condition: template
+        value_template: "{{ kind == 'short' and has_double }}"
+    then:
+      - if:
+          - condition: template
+            value_template: "{{ recent }}"
+        then:
+          - stop: Zweites Drücken eines Doppeldrucks – schon erledigt
+      - if:
+          - condition: template
+            value_template: "{{ trigger.id == 'z2m' }}"
+        then:
+          # nächste Aktion des Schalters, z. B. on_press des zweiten Drückens
+          - wait_for_trigger:
+              - trigger: mqtt
+                topic: "{{ z2m_base }}/{{ z2m_name }}/action"
+            timeout: "{{ double_window / 1000 }}"
+          - if:
+              - condition: template
+                value_template: >-
+                  {{ wait.trigger is not none and (wait.trigger.payload | replace('-', '_'))
+                     .startswith(press.split('_')[0] ~ '_press') }}
+            then:
+              - choose:
+                  - conditions:
+                      - condition: template
+                        value_template: "{{ button == 'b1' }}"
+                    sequence: !input double_1
+                  - conditions:
+                      - condition: template
+                        value_template: "{{ button == 'b2' }}"
+                    sequence: !input double_2
+                  - conditions:
+                      - condition: template
+                        value_template: "{{ button == 'b3' }}"
+                    sequence: !input double_3
+                  - conditions:
+                      - condition: template
+                        value_template: "{{ button == 'b4' }}"
+                    sequence: !input double_4
+              - stop: Doppelt gedrückt
+        else:
+          # Ereignis-Entität: jedes neue Ereignis ändert den Zustand (Zeitpunkt)
+          - wait_template: "{{ states(trigger.entity_id) != trigger.to_state.state }}"
+            timeout: "{{ double_window / 1000 }}"
+          - if:
+              - condition: template
+                value_template: "{{ wait.completed }}"
+            then:
+              - choose:
+                  - conditions:
+                      - condition: template
+                        value_template: "{{ button == 'b1' }}"
+                    sequence: !input double_1
+                  - conditions:
+                      - condition: template
+                        value_template: "{{ button == 'b2' }}"
+                    sequence: !input double_2
+                  - conditions:
+                      - condition: template
+                        value_template: "{{ button == 'b3' }}"
+                    sequence: !input double_3
+                  - conditions:
+                      - condition: template
+                        value_template: "{{ button == 'b4' }}"
+                    sequence: !input double_4
+              - stop: Doppelt gedrückt
   - choose:
       - conditions:
           - condition: template

@@ -800,6 +800,10 @@ Schalters eintragen – Core hört dann auf `zigbee2mqtt/<Name>/action` (`on_pre
 mehrere Entitäten gewählt werden (dieselbe Taste an mehreren Schaltern). Nur frische Ereignisse lösen aus,
 ein Neustart von Home Assistant also nicht.
 
+Ab 0.59 auch **doppelt drücken** je Taste: zweimal kurz hintereinander (Zeitfenster unter *Erweitert*, Standard
+0,5 s). Nur bei Tasten mit Doppeldruck wartet ein einfaches kurzes Drücken so lange ab, ob ein zweites folgt; alle
+anderen Tasten reagieren sofort.
+
 ## Bewegungslicht (Vorschläge)
 
 Ab 0.32: Core schlägt je Raum ein **Bewegungslicht** vor, wenn es dort Bewegungs- oder Präsenzmelder und Lichter gibt,

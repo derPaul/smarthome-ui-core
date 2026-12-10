@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+import asyncio
 from datetime import timedelta
 
 from pytest_homeassistant_custom_component.common import (
     MockConfigEntry,
     async_fire_mqtt_message,
+    async_fire_time_changed,
     async_mock_service,
 )
 
@@ -117,3 +119,90 @@ async def test_switch_buttons_zigbee2mqtt(
     assert len(toggle) == 1
     assert [c.data.get("brightness_step_pct") for c in turn_on] == [10, 10]
     assert len(turn_off) == 1
+
+
+async def _settle(hass: HomeAssistant) -> None:
+    """Let pending callbacks run without waiting for automations that wait themselves."""
+    for _ in range(20):
+        await asyncio.sleep(0)
+
+
+async def test_switch_buttons_double_zigbee2mqtt(
+    hass: HomeAssistant, entry: MockConfigEntry, mqtt_mock, freezer
+) -> None:
+    toggle = async_mock_service(hass, "light", "toggle")
+    strip = async_mock_service(hass, "switch", "toggle")
+    turn_on = async_mock_service(hass, "light", "turn_on")
+    await _automation(
+        hass,
+        "switch_buttons",
+        {
+            "z2m_name": "Office - Switch",
+            "short_1": [{"action": "light.toggle", "target": {"entity_id": "light.a"}}],
+            "double_1": [{"action": "switch.toggle", "target": {"entity_id": "switch.leiste"}}],
+            "short_2": [{"action": "light.turn_on", "target": {"entity_id": "light.a"}}],
+        },
+    )
+    topic = "zigbee2mqtt/Office - Switch/action"
+
+    async def send(*payloads: str) -> None:
+        for payload in payloads:
+            async_fire_mqtt_message(hass, topic, payload)
+            await _settle(hass)
+
+    async def later(seconds: float) -> None:
+        freezer.tick(timedelta(seconds=seconds))
+        async_fire_time_changed(hass)
+        await _settle(hass)
+
+    # double: the strip toggles once, the light not at all
+    await send("on_press", "on_press_release", "on_press", "on_press_release")
+    await later(2)
+    assert len(strip) == 1 and not toggle
+    # single: after the window the light toggles, the strip not
+    await send("on_press", "on_press_release")
+    await later(1)
+    await later(1)
+    assert len(toggle) == 1 and len(strip) == 1
+    # a button without double reacts at once
+    await later(2)
+    await send("up_press", "up_press_release")
+    assert len(turn_on) == 1
+
+
+async def test_switch_buttons_double_event(
+    hass: HomeAssistant, entry: MockConfigEntry, freezer
+) -> None:
+    on = "event.dimmer_button_1"
+    hass.states.async_set(on, "unknown", {"event_types": ["initial_press", "short_release"]})
+    toggle = async_mock_service(hass, "light", "toggle")
+    strip = async_mock_service(hass, "switch", "toggle")
+    await _automation(
+        hass,
+        "switch_buttons",
+        {
+            "button_1": [on],
+            "short_1": [{"action": "light.toggle", "target": {"entity_id": "light.a"}}],
+            "double_1": [{"action": "switch.toggle", "target": {"entity_id": "switch.leiste"}}],
+        },
+    )
+
+    async def press(kind: str) -> None:
+        hass.states.async_set(on, dt_util.utcnow().isoformat(), {"event_type": kind})
+        await _settle(hass)
+        freezer.tick(timedelta(milliseconds=120))
+
+    async def later(seconds: float) -> None:
+        freezer.tick(timedelta(seconds=seconds))
+        async_fire_time_changed(hass)
+        await _settle(hass)
+
+    for kind in ("initial_press", "short_release", "initial_press", "short_release"):
+        await press(kind)
+    await later(2)
+    assert len(strip) == 1 and not toggle
+    await press("initial_press")
+    await press("short_release")
+    await later(1)
+    await later(1)
+    assert len(toggle) == 1 and len(strip) == 1

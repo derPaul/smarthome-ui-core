@@ -55,6 +55,9 @@ async def test_lightprog(hass: HomeAssistant, hass_ws_client, freezer) -> None:
     rt = entry.runtime_data
     client = await hass_ws_client(hass)
     freezer.move_to(dt_util.as_utc(datetime(2026, 12, 9, 17, 0, tzinfo=tz)))  # Wednesday
+    # the midnight schedule was set up at the real time: plan it again from the test time
+    rt.lightprog.async_stop()
+    rt.lightprog.async_setup()
 
     # tree: order, every day the next one
     steps = [
