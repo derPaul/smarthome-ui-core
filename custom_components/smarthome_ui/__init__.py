@@ -1944,7 +1944,7 @@ def ws_windows_info(
         vol.Optional("door"): bool,
         vol.Optional("orientation"): vol.Any(None, str),
         vol.Optional("auto"): bool,
-        vol.Optional("offset"): vol.All(vol.Coerce(int), vol.Range(min=0, max=240)),
+        vol.Optional("delay"): vol.All(vol.Coerce(int), vol.Range(min=0, max=3600)),
     }
 )
 @callback
@@ -2001,7 +2001,7 @@ def ws_windows_clean(
         vol.Optional("clean_days"): vol.All(vol.Coerce(int), vol.Range(min=0, max=730)),
         vol.Optional("trigger"): vol.In(["time", "dark", "plan"]),
         vol.Optional("plan"): dict,
-        vol.Optional("jitter"): vol.All(vol.Coerce(int), vol.Range(min=0, max=60)),
+        vol.Optional("spread"): vol.All(vol.Coerce(int), vol.Range(min=0, max=600)),
         vol.Optional("dark_sensor"): vol.Any(None, str),
         vol.Optional("dark_delay"): vol.All(vol.Coerce(int), vol.Range(min=0, max=120)),
         vol.Optional("stagger"): vol.All(vol.Coerce(int), vol.Range(min=0, max=600)),

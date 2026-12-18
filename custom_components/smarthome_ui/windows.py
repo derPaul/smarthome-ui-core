@@ -28,8 +28,8 @@ before they are chosen in the dashboard – existing automations of the covers k
 * **plan** (``trigger`` "plan"): a week plan, weekdays and weekend each with an opening and a
   closing rule – ``off``, a fixed ``time``, ``sun`` (sunrise/sunset plus ``offset`` minutes; opening
   not before ``time``, closing not after it) or ``dark`` (the "dark" sensor; opening not before
-  ``time``, closing at ``time`` at the latest). Every window moves ``offset`` minutes after the
-  event (its own delay), give or take ``jitter`` minutes – a presence simulation. Each opening and
+  ``time``, closing at ``time`` at the latest). Every window moves ``delay`` seconds after the
+  event (its own delay), give or take ``spread`` seconds – a presence simulation. Each opening and
   closing happens once a day (also across restarts); a missed time is not caught up.
 
 Morning and evening move the covers one after another, ``stagger`` seconds apart (give or take a
@@ -105,7 +105,7 @@ DEFAULTS: dict[str, Any] = {
     "dark_delay": 10,
     "stagger": 45,
     "plan": None,
-    "jitter": 3,
+    "spread": 20,
 }
 PLAN_MODES = ("off", "time", "sun", "dark")
 PLAN_DEFAULT: dict[str, dict[str, dict[str, Any]]] = {
@@ -245,7 +245,7 @@ class Windows:
             "door",
             "orientation",
             "auto",
-            "offset",
+            "delay",
         )
         if wid is None or wid not in self.items:
             base = slugify(values.get("name") or values.get("cover") or "fenster")
@@ -262,8 +262,8 @@ class Windows:
                 item[key] = values[key]
         if item.get("orientation") not in ORIENTATIONS:
             item["orientation"] = None
-        if "offset" in item:
-            item["offset"] = max(0, min(240, int(_num(item["offset"]) or 0)))
+        if "delay" in item:
+            item["delay"] = max(0, min(3600, int(_num(item["delay"]) or 0)))
         self._save()
         return item
 
@@ -999,17 +999,17 @@ class Windows:
 
     @callback
     def _walk_plan(self, act: str) -> None:
-        """Move each window after its own delay, give or take the jitter."""
+        """Move each window after its own delay (seconds), give or take the spread."""
         for unsub in self._moves.pop(act, []):
             unsub()
-        jitter = float(_num(self.settings()["jitter"]) or 0)
+        spread = float(_num(self.settings()["spread"]) or 0)
         position = 100.0 if act == "open" else None
         why = "morning" if act == "open" else "evening"
         handles: list[CALLBACK_TYPE] = []
         planned: dict[str, int] = {}
         start = now_ms()
         for w in self._walk():
-            delay = (float(_num(w.get("offset")) or 0) + random.uniform(-jitter, jitter)) * 60
+            delay = float(_num(w.get("delay")) or 0) + random.uniform(-spread, spread)
             delay = max(0.0, delay)
             wid = next((k for k, v in self.items.items() if v is w), "")
             planned[wid] = start + int(delay * 1000)
@@ -1065,7 +1065,7 @@ class Windows:
                     "heat": bool(w.get("heat")),
                     "pending": w.get("pending"),
                     "last": w.get("last"),
-                    "offset": int(_num(w.get("offset")) or 0),
+                    "delay": int(_num(w.get("delay")) or 0),
                 }
             )
         return {

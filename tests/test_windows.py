@@ -413,7 +413,7 @@ async def test_windows_week_plan(
     win = entry.runtime_data.windows
     terrace = next(wid for wid, w in win.items.items() if w["cover"] == "cover.terrassentur")
     await client.send_json_auto_id(
-        {"type": "smarthome_ui/windows/set", "window_id": terrace, "offset": 5}
+        {"type": "smarthome_ui/windows/set", "window_id": terrace, "delay": 300}
     )
     assert (await client.receive_json())["success"]
     await client.send_json_auto_id(
@@ -422,7 +422,7 @@ async def test_windows_week_plan(
             "trigger": "plan",
             "morning_on": True,
             "evening_on": True,
-            "jitter": 0,
+            "spread": 0,
             "dark_sensor": "binary_sensor.cam_ist_dunkel",
             "dark_delay": 10,
             "plan": {
@@ -442,7 +442,7 @@ async def test_windows_week_plan(
     info = res["result"]
     assert info["settings"]["trigger"] == "plan"
     assert info["today"]["open"]["mode"] == "time" and info["today"]["open"]["on"]
-    assert next(i for i in info["items"] if i["id"] == terrace)["offset"] == 5
+    assert next(i for i in info["items"] if i["id"] == terrace)["delay"] == 300
 
     async def later(minutes: float) -> None:
         freezer.tick(timedelta(minutes=minutes))
@@ -459,7 +459,7 @@ async def test_windows_week_plan(
     ]
     assert win.info()["today"]["open"]["done"]
     # planned again (a restart, new settings): today's opening is not repeated
-    win.set_settings({"jitter": 0})
+    win.set_settings({"spread": 0})
     await later(60)
     assert len(calls["open_cover"]) == 2
     # 21:00: closed, one after another
