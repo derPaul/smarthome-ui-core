@@ -451,6 +451,15 @@ bevor du es willst – bestehende Automationen für die Rollläden laufen weiter
   (45 s). Sie ruft den Dienst `smarthome_ui.windows_move` (`action` open/close, `stagger` Sekunden, `once`: nicht
   zweimal hintereinander dasselbe) – gefahren wird wie oben: alle Fenster mit Automatik, Raum für Raum, mit
   Aussperrschutz. Morgens/Abends in Core dafür ausgeschaltet lassen.
+- **Wochenplan** (ab 0.60; `trigger` „plan“, im Dashboard unter *Automationen → Rollläden*): Öffnen und
+  Schließen je für **Mo–Fr** und **Sa/So**, jeweils *aus*, zu einer **Uhrzeit**, bei **Sonnenaufgang bzw.
+  -untergang** (± Minuten; öffnen frühestens, schließen spätestens um eine Uhrzeit, wenn eingetragen) oder nach
+  **Helligkeit** („ist dunkel“-Sensor; öffnen frühestens um die Uhrzeit, aber vor 15 Uhr; schließen erst ab
+  12 Uhr, mit Uhrzeit spätestens dann). Jeder Rollladen fährt mit seinem **eigenen Versatz** (Minuten nach dem
+  Zeitpunkt) und zufällig bis zu ± `jitter` Minuten (Standard 3) früher oder später – wie jemand, der durchs Haus
+  geht. Öffnen und Schließen je nur einmal am Tag, auch über einen Neustart hinweg; eine verpasste Uhrzeit wird
+  nicht nachgeholt. Winter-Modus gilt hier nur für den Hitzeschutz. Die Blaupause *Rollläden nach Helligkeit*
+  dann ausschalten.
 - Rollläden gehören nicht mehr in die **Anwesenheitssimulation** (der Assistent für neue Geräte schlägt sie
   dort nicht mehr vor); auch im Urlaub fahren sie im gewohnten Rhythmus. Nur Rollläden, die dort noch
   eingetragen sind, überlässt Core ihr, solange sie läuft.
@@ -921,7 +930,7 @@ actions:
 | `smarthome_ui/newdev/apply` | Vorschläge übernehmen (`device_id`, `area_id`, `name`, `enable`, `device_class`, `sim`; nur Admins) |
 | `smarthome_ui/newdev/dismiss` | neues Gerät so lassen (`device_id`) |
 | `smarthome_ui/windows/info` | Fenster (Rollladen, Kontakt, Himmelsrichtung, Putzstatus, Sonne, Hitzeschutz) und Einstellungen |
-| `smarthome_ui/windows/set` | Fenster anlegen (ohne `window_id`) oder ändern (`name`, `area_id`, `cover`, `contact`, `lock`, `door`, `orientation`, `auto`) |
+| `smarthome_ui/windows/set` | Fenster anlegen (ohne `window_id`) oder ändern (`name`, `area_id`, `cover`, `contact`, `lock`, `door`, `orientation`, `auto`, ab 0.60 `offset` Minuten) |
 | `smarthome_ui/windows/remove` | Fenster entfernen (`window_id`) |
 | `smarthome_ui/windows/clean` | Fenster geputzt (`window_ids`) |
 | `smarthome_ui/routines/info` | Routinen `night`/`away` mit `enabled`, `time_on`, `at`, `delay`, `entities`, `pending` (gerade an), `last` |
@@ -931,7 +940,7 @@ actions:
 | `smarthome_ui/lightprog/set` | `entity_id` und zu ändernde Werte; Schritt: `{kind: effect, effect}`, `{kind: color, rgb: [r,g,b]}` oder `{kind: scene, scene}`, jeweils optional `brightness` (1–100) und `label` |
 | `smarthome_ui/lightprog/remove` | Programm eines Lichts löschen |
 | `smarthome_ui/lightprog/apply` | Schritt von heute anwenden (nur wenn an) oder mit `step` ausprobieren (schaltet ein) |
-| `smarthome_ui/windows/settings` | Automatiken (`morning`, `morning_weekend`, `morning_on`, `evening_on`, `evening_offset`, `heat_on`, `heat_temp`, `heat_position`, `lockout`, `winter`, `outdoor`, `clean_days`, ab 0.56 `trigger` time/dark, `dark_sensor`, `dark_delay` Minuten, `stagger` Sekunden) |
+| `smarthome_ui/windows/settings` | Automatiken (`morning`, `morning_weekend`, `morning_on`, `evening_on`, `evening_offset`, `heat_on`, `heat_temp`, `heat_position`, `lockout`, `winter`, `outdoor`, `clean_days`, ab 0.56 `trigger` time/dark, `dark_sensor`, `dark_delay` Minuten, `stagger` Sekunden; ab 0.60 `trigger` plan, `plan` {weekday, weekend: {open, close: {mode off/time/sun/dark, time, offset}}}, `jitter` Minuten). `windows/info` liefert dazu `plan`, `today` und `tomorrow` (Zeitpunkte und Versatz je Fenster) |
 | `smarthome_ui/notify/log_action` | Aktion einer Mitteilung nachträglich auslösen (`log_id`, `action`) – wie am Handy getippt |
 | `smarthome_ui/mower/settings` | Mähplan eines Mähers (`plan` je Monat, `interval`, `freq` je Fläche) |
 | `smarthome_ui/alarm/settings` | Alarm-Logik übernehmen (`panel`, `rules`, `actions`, `guests`, `nightwalk`, einmalig `guests_on`, `nightwalk_until`) |

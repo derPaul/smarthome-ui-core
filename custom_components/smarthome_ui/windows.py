@@ -25,6 +25,13 @@ before they are chosen in the dashboard – existing automations of the covers k
   dark for ``dark_delay`` minutes, opened once it has been light as long, but not before the morning
   time. Changes from or to unavailable (a restart) do not count.
 
+* **plan** (``trigger`` "plan"): a week plan, weekdays and weekend each with an opening and a
+  closing rule – ``off``, a fixed ``time``, ``sun`` (sunrise/sunset plus ``offset`` minutes; opening
+  not before ``time``, closing not after it) or ``dark`` (the "dark" sensor; opening not before
+  ``time``, closing at ``time`` at the latest). Every window moves ``offset`` minutes after the
+  event (its own delay), give or take ``jitter`` minutes – a presence simulation. Each opening and
+  closing happens once a day (also across restarts); a missed time is not caught up.
+
 Morning and evening move the covers one after another, ``stagger`` seconds apart (give or take a
 half, in the order of the rooms) – as if someone walked through the house.
 
@@ -97,7 +104,23 @@ DEFAULTS: dict[str, Any] = {
     "dark_sensor": None,
     "dark_delay": 10,
     "stagger": 45,
+    "plan": None,
+    "jitter": 3,
 }
+PLAN_MODES = ("off", "time", "sun", "dark")
+PLAN_DEFAULT: dict[str, dict[str, dict[str, Any]]] = {
+    "weekday": {
+        "open": {"mode": "time", "time": "07:00", "offset": 0},
+        "close": {"mode": "sun", "time": None, "offset": 15},
+    },
+    "weekend": {
+        "open": {"mode": "time", "time": "08:30", "offset": 0},
+        "close": {"mode": "sun", "time": None, "offset": 15},
+    },
+}
+_TIME = re.compile(r"^\d{1,2}:\d{2}(:\d{2})?$")
+OPEN_BEFORE = 15  # light opens only before 15:00
+CLOSE_AFTER = 12  # dark closes only after 12:00
 SUN_SPREAD = 70
 SUN_MIN_ELEVATION = 12
 WINTER_BELOW = 8.0
@@ -126,6 +149,32 @@ def _num(value: Any) -> float | None:
         return None
 
 
+def clean_plan(plan: Any) -> dict[str, dict[str, dict[str, Any]]]:
+    """Return a valid week plan (missing or broken parts from the defaults)."""
+    out: dict[str, dict[str, dict[str, Any]]] = {}
+    for day, acts in PLAN_DEFAULT.items():
+        src = plan.get(day) if isinstance(plan, dict) else None
+        out[day] = {}
+        for act, base in acts.items():
+            rule = src.get(act) if isinstance(src, dict) else None
+            if not isinstance(rule, dict):
+                rule = base
+            mode = rule.get("mode") if rule.get("mode") in PLAN_MODES else base["mode"]
+            raw = rule.get("time")
+            time = None
+            if isinstance(raw, str) and _TIME.match(raw):
+                hour, minute = _hm(raw, "07:00")
+                time = f"{hour:02d}:{minute:02d}"
+            if mode == "time" and time is None:
+                time = base["time"] or ("07:00" if act == "open" else "22:00")
+            try:
+                offset = max(-180, min(180, int(rule.get("offset") or 0)))
+            except (TypeError, ValueError):
+                offset = 0
+            out[day][act] = {"mode": mode, "time": time, "offset": offset}
+    return out
+
+
 def facade_lit(orientation: str | None, azimuth: float | None, elevation: float | None) -> bool:
     """Return True if the sun shines on a facade looking to ``orientation``."""
     if orientation not in ORIENTATIONS or azimuth is None or elevation is None:
@@ -146,6 +195,8 @@ class Windows:
         self._ctx: dict[str, float] = {}
         self._dark: list[CALLBACK_TYPE] = []
         self._seq: asyncio.Task[None] | None = None
+        self._moves: dict[str, list[CALLBACK_TYPE]] = {}
+        self._planned: dict[str, dict[str, int]] = {}
         # set by the integration: is morning/evening someone else's job right now?
         self.others_busy: Callable[[str], bool] = lambda cover: False
 
@@ -175,15 +226,27 @@ class Windows:
         own.update({k: v for k, v in settings.items() if k in DEFAULTS})
         if own.get("winter") not in ("auto", "on", "off"):
             own.pop("winter", None)
-        if own.get("trigger") not in ("time", "dark"):
+        if own.get("trigger") not in ("time", "dark", "plan"):
             own.pop("trigger", None)
+        if "plan" in settings:
+            own["plan"] = clean_plan(settings["plan"])
         self.data["settings"] = own
         self._schedule()
         self._save()
 
     def set_window(self, wid: str | None, values: dict[str, Any]) -> dict[str, Any]:
         """Add or change a window (``wid`` None: a new one, e.g. without a cover)."""
-        allowed = ("name", "area_id", "cover", "contact", "lock", "door", "orientation", "auto")
+        allowed = (
+            "name",
+            "area_id",
+            "cover",
+            "contact",
+            "lock",
+            "door",
+            "orientation",
+            "auto",
+            "offset",
+        )
         if wid is None or wid not in self.items:
             base = slugify(values.get("name") or values.get("cover") or "fenster")
             base = base.removeprefix("cover_").removeprefix("fenster_") or "fenster"
@@ -199,6 +262,8 @@ class Windows:
                 item[key] = values[key]
         if item.get("orientation") not in ORIENTATIONS:
             item["orientation"] = None
+        if "offset" in item:
+            item["offset"] = max(0, min(240, int(_num(item["offset"]) or 0)))
         self._save()
         return item
 
@@ -621,6 +686,9 @@ class Windows:
     def _dark_check(self, *_args: Any) -> None:
         """Close when it has been dark long enough, open when light (not before the morning)."""
         s = self.settings()
+        if s["trigger"] == "plan":
+            self._plan_dark()
+            return
         if s["trigger"] != "dark" or (dark := self.is_dark()) is None:
             return
         sensor = self.hass.states.get(self.dark_sensor() or "")
@@ -660,6 +728,9 @@ class Windows:
             unsub()
         self._sched.clear()
         s = self.settings()
+        if s["trigger"] == "plan":
+            self._plan_schedule()
+            return
         if s["trigger"] == "dark":
             if self.data.get("dark_last") is None and (dark := self.is_dark()) is not None:
                 # what it is right now counts as done: only the next dusk or morning moves
@@ -782,11 +853,195 @@ class Windows:
         """Stop."""
         for unsub in [*self._unsub, *self._sched, *self._dark]:
             unsub()
+        for handles in self._moves.values():
+            for unsub in handles:
+                unsub()
+        self._moves.clear()
         self._unsub.clear()
         self._sched.clear()
         self._dark.clear()
         if self._seq is not None and not self._seq.done():
             self._seq.cancel()
+
+    # ---------------------------------------------------------------- week plan
+
+    def plan(self) -> dict[str, dict[str, dict[str, Any]]]:
+        """Return the week plan (with defaults)."""
+        return clean_plan(self.settings()["plan"] or {})
+
+    def rule(self, day: Any, act: str) -> dict[str, Any]:
+        """Return the rule of a day (``date``) for ``open`` or ``close``."""
+        return self.plan()["weekend" if day.weekday() >= 5 else "weekday"][act]
+
+    def _local(self, day: Any, value: str) -> datetime:
+        hour, minute = _hm(value, "07:00")
+        return datetime.combine(day, datetime.min.time()).replace(
+            hour=hour, minute=minute, tzinfo=dt_util.get_default_time_zone()
+        )
+
+    def _sun_on(self, event: str, day: Any) -> datetime | None:
+        from homeassistant.helpers.sun import get_astral_event_date  # noqa: PLC0415
+
+        try:
+            return get_astral_event_date(self.hass, event, day)
+        except ValueError:
+            return None
+
+    def event_at(self, day: Any, act: str) -> datetime | None:
+        """Return when ``act`` happens on ``day`` (UTC; None: off, or the sensor decides)."""
+        rule = self.rule(day, act)
+        if rule["mode"] == "time":
+            return dt_util.as_utc(self._local(day, rule["time"]))
+        if rule["mode"] != "sun":
+            return None
+        sun = self._sun_on("sunrise" if act == "open" else "sunset", day)
+        if sun is None:
+            return None
+        at = sun + timedelta(minutes=rule["offset"])
+        if rule["time"]:
+            bound = dt_util.as_utc(self._local(day, rule["time"]))
+            at = max(at, bound) if act == "open" else min(at, bound)
+        return at
+
+    def _done(self, act: str) -> bool:
+        done = self.data.get("plan_done") or {}
+        return done.get("date") == dt_util.now().date().isoformat() and bool(done.get(act))
+
+    def _mark(self, act: str) -> None:
+        today = dt_util.now().date().isoformat()
+        done = self.data.get("plan_done") or {}
+        if done.get("date") != today:
+            done = {"date": today}
+        done[act] = True
+        self.data["plan_done"] = done
+
+    def _enabled(self, act: str) -> bool:
+        s = self.settings()
+        return bool(s["morning_on"] if act == "open" else s["evening_on"])
+
+    @callback
+    def _plan_schedule(self) -> None:
+        """Plan today: timers for fixed times, the sensor for "dark", a new plan at midnight."""
+        now = dt_util.now()
+        today = now.date()
+
+        @callback
+        def midnight(*_args: Any) -> None:
+            self._schedule()
+
+        @callback
+        def dark_check(*_args: Any) -> None:
+            self._plan_dark()
+
+        self._sched.append(
+            async_track_time_change(self.hass, midnight, hour=0, minute=0, second=30)
+        )
+        dark = False
+        for act in ("open", "close"):
+            rule = self.rule(today, act)
+            dark = dark or rule["mode"] == "dark"
+            if not self._enabled(act) or rule["mode"] == "off" or self._done(act):
+                continue
+            at = self.event_at(today, act)
+            if rule["mode"] == "dark" and rule["time"]:
+                # opening: check again at the earliest time; closing: close at the latest
+                at = dt_util.as_utc(self._local(today, rule["time"]))
+            if at is not None and at > dt_util.utcnow():
+                job = dark_check if rule["mode"] == "dark" and act == "open" else self._fire_cb(act)
+                self._sched.append(async_track_point_in_utc_time(self.hass, job, at))
+        if any(r["mode"] == "dark" for d in self.plan().values() for r in d.values()):
+            if sensor := self.dark_sensor():
+                self._sched.append(
+                    async_track_state_change_event(self.hass, [sensor], self._dark_changed)
+                )
+
+    def _fire_cb(self, act: str) -> Callable[..., None]:
+        @callback
+        def fire(*_args: Any) -> None:
+            self._plan_fire(act)
+
+        return fire
+
+    @callback
+    def _plan_fire(self, act: str) -> None:
+        """Open or close now: every window after its own delay (once a day)."""
+        if self._done(act) or not self._enabled(act):
+            return
+        self._mark(act)
+        self.data["last_run"] = {"why": "morning" if act == "open" else "evening", "t": now_ms()}
+        self._walk_plan(act)
+        self._save()
+
+    @callback
+    def _plan_dark(self) -> None:
+        """The sensor decides: closed once dark long enough (after noon), opened once light."""
+        s = self.settings()
+        if (dark := self.is_dark()) is None:
+            return
+        sensor = self.hass.states.get(self.dark_sensor() or "")
+        delay = timedelta(minutes=float(_num(s["dark_delay"]) or 0))
+        now = dt_util.utcnow()
+        if sensor is None or now - sensor.last_changed < delay - timedelta(seconds=2):
+            return
+        local = dt_util.now()
+        act = "close" if dark else "open"
+        rule = self.rule(local.date(), act)
+        if rule["mode"] != "dark":
+            return
+        if act == "close" and local.hour < CLOSE_AFTER:
+            return
+        if act == "open":
+            if local.hour >= OPEN_BEFORE or self._done("close"):
+                return
+            if rule["time"] and local < self._local(local.date(), rule["time"]):
+                return  # the earliest time follows with its own check
+        self._plan_fire(act)
+
+    @callback
+    def _walk_plan(self, act: str) -> None:
+        """Move each window after its own delay, give or take the jitter."""
+        for unsub in self._moves.pop(act, []):
+            unsub()
+        jitter = float(_num(self.settings()["jitter"]) or 0)
+        position = 100.0 if act == "open" else None
+        why = "morning" if act == "open" else "evening"
+        handles: list[CALLBACK_TYPE] = []
+        planned: dict[str, int] = {}
+        start = now_ms()
+        for w in self._walk():
+            delay = (float(_num(w.get("offset")) or 0) + random.uniform(-jitter, jitter)) * 60
+            delay = max(0.0, delay)
+            wid = next((k for k, v in self.items.items() if v is w), "")
+            planned[wid] = start + int(delay * 1000)
+
+            async def move(w: dict[str, Any] = w) -> None:
+                if self.others_busy(w["cover"]):
+                    return
+                w.pop("heat", None)
+                await self._move(w, position, why)
+                self._save()
+
+            if delay <= 0:
+                self.hass.async_create_task(move())
+            else:
+                handles.append(async_call_later(self.hass, delay, self._run(move)))
+        self._moves[act] = handles
+        self._planned[act] = planned
+
+    def plan_info(self, day: Any) -> dict[str, Any]:
+        """Return the plan of a day for the dashboard (times in ms, None: sensor or off)."""
+        out: dict[str, Any] = {"date": day.isoformat(), "weekend": day.weekday() >= 5}
+        for act in ("open", "close"):
+            rule = self.rule(day, act)
+            at = self.event_at(day, act)
+            out[act] = {
+                **rule,
+                "on": self._enabled(act) and rule["mode"] != "off",
+                "at": int(at.timestamp() * 1000) if at else None,
+                "done": day == dt_util.now().date() and self._done(act),
+                "planned": self._planned.get(act) if day == dt_util.now().date() else None,
+            }
+        return out
 
     # ---------------------------------------------------------------- dashboard
 
@@ -810,6 +1065,7 @@ class Windows:
                     "heat": bool(w.get("heat")),
                     "pending": w.get("pending"),
                     "last": w.get("last"),
+                    "offset": int(_num(w.get("offset")) or 0),
                 }
             )
         return {
@@ -821,6 +1077,9 @@ class Windows:
             "dark_sensor": self.dark_sensor(),
             "dark_candidates": self.dark_candidates(),
             "last_run": self.data.get("last_run"),
+            "plan": self.plan(),
+            "today": self.plan_info(dt_util.now().date()),
+            "tomorrow": self.plan_info(dt_util.now().date() + timedelta(days=1)),
         }
 
 

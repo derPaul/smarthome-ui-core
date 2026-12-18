@@ -363,3 +363,153 @@ async def test_windows_automation(hass: HomeAssistant, notify_calls, freezer) ->
     await hass.async_block_till_done(wait_background_tasks=True)
     assert len(calls["open_cover"]) == 4
     assert win.info()["last_run"]["why"] == "morning"
+
+
+def test_clean_plan() -> None:
+    """Broken or missing parts of the week plan come from the defaults."""
+    from custom_components.smarthome_ui.windows import PLAN_DEFAULT, clean_plan  # noqa: PLC0415
+
+    assert clean_plan(None) == PLAN_DEFAULT
+    plan = clean_plan(
+        {
+            "weekday": {
+                "open": {"mode": "sun", "time": "6:5", "offset": 999},
+                "close": {"mode": "time", "time": "nachts"},
+            },
+            "weekend": {"open": {"mode": "bogus"}, "close": "x"},
+        }
+    )
+    assert plan["weekday"]["open"] == {"mode": "sun", "time": None, "offset": 180}
+    assert plan["weekday"]["close"] == {"mode": "time", "time": "22:00", "offset": 0}
+    assert plan["weekend"]["open"]["mode"] == "time"
+    assert plan["weekend"]["close"] == PLAN_DEFAULT["weekend"]["close"]
+    assert (
+        clean_plan({"weekday": {"open": {"mode": "time", "time": "6:30"}}})["weekday"]["open"][
+            "time"
+        ]
+        == "06:30"
+    )
+
+
+async def test_windows_week_plan(
+    hass: HomeAssistant, notify_calls, freezer, hass_ws_client
+) -> None:
+    """Week plan: fixed times, sun, the sensor; every window after its own delay, once a day."""
+    from datetime import date, datetime, timedelta  # noqa: PLC0415
+
+    from pytest_homeassistant_custom_component.common import (  # noqa: PLC0415
+        async_fire_time_changed,
+    )
+
+    from homeassistant.helpers.sun import get_astral_event_date  # noqa: PLC0415
+    from homeassistant.util import dt as dt_util  # noqa: PLC0415
+
+    tz = dt_util.get_default_time_zone()
+    calls = {s: async_mock_service(hass, "cover", s) for s in ("open_cover", "close_cover")}
+    hass.states.async_set("binary_sensor.cam_ist_dunkel", "on")
+    entry = await _setup(hass)
+    client = await hass_ws_client(hass)
+    freezer.move_to(dt_util.as_utc(datetime(2026, 12, 7, 6, 0, tzinfo=tz)))  # Monday
+    win = entry.runtime_data.windows
+    terrace = next(wid for wid, w in win.items.items() if w["cover"] == "cover.terrassentur")
+    await client.send_json_auto_id(
+        {"type": "smarthome_ui/windows/set", "window_id": terrace, "offset": 5}
+    )
+    assert (await client.receive_json())["success"]
+    await client.send_json_auto_id(
+        {
+            "type": "smarthome_ui/windows/settings",
+            "trigger": "plan",
+            "morning_on": True,
+            "evening_on": True,
+            "jitter": 0,
+            "dark_sensor": "binary_sensor.cam_ist_dunkel",
+            "dark_delay": 10,
+            "plan": {
+                "weekday": {
+                    "open": {"mode": "time", "time": "07:00"},
+                    "close": {"mode": "time", "time": "21:00"},
+                },
+                "weekend": {
+                    "open": {"mode": "sun", "time": "08:00", "offset": 30},
+                    "close": {"mode": "sun", "time": "16:00", "offset": 15},
+                },
+            },
+        }
+    )
+    res = await client.receive_json()
+    assert res["success"]
+    info = res["result"]
+    assert info["settings"]["trigger"] == "plan"
+    assert info["today"]["open"]["mode"] == "time" and info["today"]["open"]["on"]
+    assert next(i for i in info["items"] if i["id"] == terrace)["offset"] == 5
+
+    async def later(minutes: float) -> None:
+        freezer.tick(timedelta(minutes=minutes))
+        async_fire_time_changed(hass)
+        await hass.async_block_till_done(wait_background_tasks=True)
+
+    # 07:00: the office opens right away, the terrace door 5 minutes later
+    await later(61)
+    assert [c.data["entity_id"] for c in calls["open_cover"]] == ["cover.arbeitszimmer_rollladen"]
+    await later(5)
+    assert [c.data["entity_id"] for c in calls["open_cover"]] == [
+        "cover.arbeitszimmer_rollladen",
+        "cover.terrassentur",
+    ]
+    assert win.info()["today"]["open"]["done"]
+    # planned again (a restart, new settings): today's opening is not repeated
+    win.set_settings({"jitter": 0})
+    await later(60)
+    assert len(calls["open_cover"]) == 2
+    # 21:00: closed, one after another
+    freezer.move_to(dt_util.as_utc(datetime(2026, 12, 7, 20, 59, tzinfo=tz)))
+    await later(2)
+    await later(5)
+    assert [c.data["entity_id"] for c in calls["close_cover"]] == [
+        "cover.arbeitszimmer_rollladen",
+        "cover.terrassentur",
+    ]
+    # weekend with the sun: opening not before 08:00, closing at 16:00 at the latest
+    sat = date(2026, 12, 12)
+    rise = get_astral_event_date(hass, "sunrise", sat) + timedelta(minutes=30)
+    eight = dt_util.as_utc(datetime(2026, 12, 12, 8, 0, tzinfo=tz))
+    assert win.event_at(sat, "open") == max(rise, eight)
+    sset = get_astral_event_date(hass, "sunset", sat) + timedelta(minutes=15)
+    four = dt_util.as_utc(datetime(2026, 12, 12, 16, 0, tzinfo=tz))
+    assert win.event_at(sat, "close") == min(sset, four)
+    # weekdays by the sensor: closed after dark for 10 minutes (not in the morning)
+    win.set_settings(
+        {
+            "plan": {
+                "weekday": {
+                    "open": {"mode": "dark", "time": "07:00"},
+                    "close": {"mode": "dark", "time": None},
+                }
+            }
+        }
+    )
+    freezer.move_to(dt_util.as_utc(datetime(2026, 12, 8, 6, 0, tzinfo=tz)))  # Tuesday
+    async_fire_time_changed(hass)
+    await hass.async_block_till_done(wait_background_tasks=True)
+    win.set_settings({})  # plan the new day
+    # light at 06:20: waits for 07:00
+    hass.states.async_set("binary_sensor.cam_ist_dunkel", "off")
+    await later(20)
+    await later(11)
+    assert len(calls["open_cover"]) == 2
+    await later(30)  # 07:01
+    await later(6)
+    assert len(calls["open_cover"]) == 4
+    # a dark morning flicker does not close; dusk does
+    hass.states.async_set("binary_sensor.cam_ist_dunkel", "on")
+    await later(11)
+    assert len(calls["close_cover"]) == 2
+    hass.states.async_set("binary_sensor.cam_ist_dunkel", "off")
+    await later(1)
+    freezer.move_to(dt_util.as_utc(datetime(2026, 12, 8, 16, 40, tzinfo=tz)))
+    hass.states.async_set("binary_sensor.cam_ist_dunkel", "on")
+    await later(11)
+    await later(6)
+    assert len(calls["close_cover"]) == 4
+    assert win.info()["last_run"]["why"] == "evening"
