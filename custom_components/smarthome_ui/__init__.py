@@ -869,6 +869,7 @@ def _state(runtime: CoreRuntime) -> dict[str, Any]:
             "routines",
             "lightprog",
             "window_plan",
+            "window_delay_s",
         ],
         "own_tasks": store.own_tasks,
         "waste": {
