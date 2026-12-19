@@ -79,6 +79,7 @@ from .system import System
 from .tasks import find_task, task_states
 from .technik import Technik
 from .ui import UiError, UiManager
+from .usage import Usage
 from .vacation import Vacation
 from .vacuum import VacuumManager
 from .waste import WasteManager
@@ -137,6 +138,7 @@ class CoreRuntime:
     newdev: NewDevices
     routines: Routines
     lightprog: LightPrograms
+    usage: Usage
 
     def robots(self) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
         """Return mowers and vacuums with their planner state (for the dashboard)."""
@@ -394,6 +396,9 @@ async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
         ws_newdev_info,
         ws_newdev_apply,
         ws_newdev_dismiss,
+        ws_usage_add,
+        ws_usage_info,
+        ws_usage_set,
     ):
         websocket_api.async_register_command(hass, command)
     return True
@@ -540,8 +545,10 @@ async def async_setup_entry(hass: HomeAssistant, entry: CoreConfigEntry) -> bool
         NewDevices(hass, store, presence_sim),
         Routines(hass, store, lambda: entry.runtime_data.security.home_count()),
         LightPrograms(hass, store),
+        Usage(hass),
     )
     rt = entry.runtime_data
+    await rt.usage.async_load()
     # morning and evening: left to the presence simulation (and so the holiday mode) only for the
     # covers it still moves itself; all others keep their rhythm, also while away
     rt.windows.others_busy = lambda cover: (
@@ -767,6 +774,7 @@ async def async_unload_entry(hass: HomeAssistant, entry: CoreConfigEntry) -> boo
     entry.runtime_data.displays.async_shutdown()
     await entry.runtime_data.store.async_flush()
     await entry.runtime_data.engine.log.async_flush()
+    await entry.runtime_data.usage.async_flush()
     return await hass.config_entries.async_unload_platforms(entry, PLATFORMS)
 
 
@@ -870,6 +878,7 @@ def _state(runtime: CoreRuntime) -> dict[str, Any]:
             "lightprog",
             "window_plan",
             "window_delay_s",
+            "usage",
         ],
         "own_tasks": store.own_tasks,
         "waste": {
@@ -2157,3 +2166,60 @@ def ws_guard_options(
     if (runtime := _ws_runtime(connection, msg)) is not None:
         runtime.guard.set_options({k: msg[k] for k in ("heal", "z2m_base") if k in msg})
         connection.send_result(msg["id"], runtime.guard.info())
+
+
+# -------------------------------------------------------------------- usage of the dashboard
+
+
+@websocket_api.websocket_command(
+    {
+        vol.Required("type"): "smarthome_ui/usage/add",
+        vol.Required("counts"): {str: vol.All(int, vol.Range(min=1, max=50_000))},
+        vol.Optional("labels"): {str: str},
+    }
+)
+@callback
+def ws_usage_add(
+    hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]
+) -> None:
+    """Add what the dashboard counted since the last time (clicks, views, sections seen)."""
+    if (runtime := _ws_runtime(connection, msg)) is not None:
+        taken = runtime.usage.add(msg["counts"], msg.get("labels"))
+        connection.send_result(msg["id"], {"taken": taken, "enabled": runtime.usage.enabled})
+
+
+@websocket_api.websocket_command(
+    {
+        vol.Required("type"): "smarthome_ui/usage/info",
+        vol.Optional("days", default=30): vol.All(int, vol.Range(min=1, max=90)),
+    }
+)
+@callback
+def ws_usage_info(
+    hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]
+) -> None:
+    """Return the counters of the last days."""
+    if (runtime := _ws_runtime(connection, msg)) is not None:
+        connection.send_result(msg["id"], runtime.usage.info(msg["days"]))
+
+
+@websocket_api.websocket_command(
+    {
+        vol.Required("type"): "smarthome_ui/usage/set",
+        vol.Optional("enabled"): bool,
+        vol.Optional("clear"): bool,
+    }
+)
+@websocket_api.require_admin
+@callback
+def ws_usage_set(
+    hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]
+) -> None:
+    """Switch counting on or off, or delete what was counted."""
+    if (runtime := _ws_runtime(connection, msg)) is None:
+        return
+    if "enabled" in msg:
+        runtime.usage.set_enabled(msg["enabled"])
+    if msg.get("clear"):
+        runtime.usage.clear()
+    connection.send_result(msg["id"], runtime.usage.info(30))

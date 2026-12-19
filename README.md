@@ -407,6 +407,17 @@ Tag aussehen sollen:
 - Angewendet wird bei jedem Einschalten – egal ob per Automation, Hue-App oder Dashboard – und um Mitternacht, wenn
   das Licht gerade an ist (abschaltbar). Wann es an- und ausgeht, bestimmen weiter deine Automationen.
 
+## Nutzung des Dashboards (ab 0.62)
+
+Damit sich das Dashboard nach dem richten kann, was wirklich benutzt wird, zählt es mit – nur in deinem Home
+Assistant, in einer eigenen Datei (`.storage/smarthome_ui_core.usage`), nichts geht nach außen:
+
+- **Aufrufe und Verweildauer** je Seite, **Klicks** je Element (Bereich + Aktion), **Fenster** (welche geöffnet
+  werden und wie lange), **Scrolltiefe** (25/50/75/100 %) und welche **Bereiche** wie lange sichtbar waren.
+- Getrennt nach Handy, Tablet und Rechner – ohne Person, Uhrzeit oder Werte von Geräten. Gespeichert werden nur
+  Zähler je Tag, 90 Tage lang.
+- Auswertung, Ausschalten und Löschen im Dashboard unter *Einstellungen → Nutzung*.
+
 ## Fenster (ab 0.55)
 
 Jedes Fenster ist ein eigenes Gerät („Fenster Arbeitszimmer“) im passenden Bereich. Jeder Rollladen
@@ -929,6 +940,9 @@ actions:
 | `smarthome_ui/newdev/info` | neue Geräte mit Vorschlägen (`suggest_area`, `suggest_name`, `diagnostics`, `device_class`, `sim`) |
 | `smarthome_ui/newdev/apply` | Vorschläge übernehmen (`device_id`, `area_id`, `name`, `enable`, `device_class`, `sim`; nur Admins) |
 | `smarthome_ui/newdev/dismiss` | neues Gerät so lassen (`device_id`) |
+| `smarthome_ui/usage/add` | Zähler des Dashboards addieren (`counts` {Schlüssel: Anzahl}, `labels` {Schlüssel: Text}) |
+| `smarthome_ui/usage/info` | Zähler der letzten `days` Tage (`counts`, `per_day`, `labels`, `enabled`, `since`) |
+| `smarthome_ui/usage/set` | Zählen ein/aus (`enabled`) oder alles löschen (`clear`; nur Admins) |
 | `smarthome_ui/windows/info` | Fenster (Rollladen, Kontakt, Himmelsrichtung, Putzstatus, Sonne, Hitzeschutz) und Einstellungen |
 | `smarthome_ui/windows/set` | Fenster anlegen (ohne `window_id`) oder ändern (`name`, `area_id`, `cover`, `contact`, `lock`, `door`, `orientation`, `auto`, ab 0.61 `delay` Sekunden) |
 | `smarthome_ui/windows/remove` | Fenster entfernen (`window_id`) |
