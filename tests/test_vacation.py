@@ -62,3 +62,55 @@ async def test_vacation(hass: HomeAssistant, notify_calls, freezer) -> None:
     msg = next(c.data for c in notify_calls if c.data.get("title") == "Willkommen zurück")
     assert "1 Mitteilung zurückgehalten" in msg["message"]
     assert vac.settings()["until"] is None
+
+
+async def test_vacation_heat_pump_eco_ventilation_lights(hass: HomeAssistant, notify_calls) -> None:
+    """Eco setpoints go down too, ventilation to a level, lights off – and everything comes back."""
+    entry = MockConfigEntry(domain="smarthome_ui", data={}, title="Smarthome UI Core")
+    entry.add_to_hass(hass)
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+    runtime = entry.runtime_data
+    numbers = async_mock_service(hass, "number", "set_value")
+    selects = async_mock_service(hass, "select", "select_option")
+    lights_off = async_mock_service(hass, "light", "turn_off")
+    hass.states.async_set("number.lwz_tagbetrieb_temperatursoll_hk_1", "22", {"min": 5})
+    hass.states.async_set(
+        "number.lwz_absenkbetrieb_temperatursoll_hk_1",
+        "21.5",
+        {"min": 5, "friendly_name": "LWZ Ecobetrieb Temperatursoll HK 1"},
+    )
+    hass.states.async_set("number.lwz_absenkbetrieb_warmwasser_temperatursoll", "50", {"min": 10})
+    hass.states.async_set(
+        "select.lwz_lufterstufe_eco",
+        "0",
+        {"options": ["0", "1", "2", "3"], "friendly_name": "Lüfterstufe Eco"},
+    )
+    hass.states.async_set("select.lwz_lufterstufe_komfort", "1", {"options": ["0", "1", "2", "3"]})
+    hass.states.async_set("sensor.lwz_intensivluftung_dauer", "60")
+    hass.states.async_set("light.flur", "on")
+    hass.states.async_set("light.bad", "off")
+    await hass.async_block_till_done()
+    vac = runtime.vacation
+    await vac.async_set(True, {"offset": 3, "hot_water": 45, "ventilation": 1})
+    assert {c.data["entity_id"]: c.data["value"] for c in numbers} == {
+        "number.lwz_tagbetrieb_temperatursoll_hk_1": 19.0,
+        "number.lwz_absenkbetrieb_temperatursoll_hk_1": 18.5,
+        "number.lwz_absenkbetrieb_warmwasser_temperatursoll": 45.0,
+    }
+    # only the level that differs is changed
+    assert [(c.data["entity_id"], c.data["option"]) for c in selects] == [
+        ("select.lwz_lufterstufe_eco", "1")
+    ]
+    assert lights_off[0].data["entity_id"] == ["light.flur"]
+    numbers.clear()
+    selects.clear()
+    await vac.async_set(False)
+    assert {c.data["entity_id"]: c.data["value"] for c in numbers} == {
+        "number.lwz_tagbetrieb_temperatursoll_hk_1": 22.0,
+        "number.lwz_absenkbetrieb_temperatursoll_hk_1": 21.5,
+        "number.lwz_absenkbetrieb_warmwasser_temperatursoll": 50.0,
+    }
+    assert [(c.data["entity_id"], c.data["option"]) for c in selects] == [
+        ("select.lwz_lufterstufe_eco", "0")
+    ]
