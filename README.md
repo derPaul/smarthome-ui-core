@@ -351,11 +351,17 @@ kommen über die Quellen „Fenster & Türen“ bzw. „Letzte Nacht“ (Push an
 
 ### Urlaubsmodus (ab 0.53)
 
-`switch.security_vacation` bzw. im Dashboard „Ich gehe – Check“ → „Länger weg? Urlaubsmodus“. Beim Einschalten:
+`switch.security_vacation` bzw. im Dashboard „Ich gehe – Check“ → „Länger weg? Urlaubsmodus“ oder auf der Seite
+Automationen (Bereich „Urlaubsmodus“, Dashboard ab 1.367). Beim Einschalten:
 
-- Heizung absenken: Thermostate im Heizbetrieb und der Tagbetrieb-Sollwert der Wärmepumpe (Heizkreis) um 3 Grad
-  (einstellbar 0–10), Warmwasser auf 40 °C (oder unverändert). Die alten Werte merkt sich Core.
-- Anwesenheit simulieren einschalten (falls eingerichtet) und die Alarmanlage abwesend scharf schalten, wenn sie aus ist.
+- Heizung absenken: Thermostate im Heizbetrieb sowie Tag- und (ab 0.63) Eco-/Absenk-Sollwert der Wärmepumpe
+  (Heizkreis) um 3 Grad (einstellbar 0–10), Warmwasser auf 40 °C (Komfort und Eco, oder unverändert). Das eigene
+  Thermostat der Wärmepumpe wird dabei nicht zusätzlich abgesenkt. Die alten Werte merkt sich Core.
+- Lüftung (ab 0.63, `ventilation`): Lüfterstufen eines Lüftungsgeräts je Betriebsart („Lüfterstufe Komfort/Eco“) auf
+  die gewählte Stufe, z. B. 1 oder 0 – `null` lässt sie, wie sie sind. Zurück wie Heizung und Warmwasser.
+- Licht (ab 0.63, `lights_off`): Alle Lichter, die noch an sind, gehen aus.
+- Anwesenheit simulieren einschalten (falls eingerichtet) und die Alarmanlage scharf schalten, wenn sie aus ist –
+  abwesend oder (ab 0.63, `alarm_mode: vacation`) im Urlaubsmodus der Zentrale, falls sie ihn kann.
 - Nur Wichtiges melden: Sicherheit, Wasser, Kühlschrank, Frost, Internet und Stromausfall kommen weiter, alles andere
   wird zurückgehalten und gezählt.
 
@@ -363,7 +369,7 @@ Mit Rückkehrdatum stellt Core Heizung und Warmwasser 24 Stunden vorher (einstel
 jemand nach Hause (Person „zuhause“), endet der Modus von selbst: alte Werte zurück, Simulation wie vorher, und eine
 Zusammenfassung „Willkommen zurück“ (Tage, Alarm, Klingeln, Post, zurückgehaltene Mitteilungen). Websocket
 `smarthome_ui/vacation/set` (`on`, `settings`: `offset`, `hot_water`, `sim`, `alarm`, `quiet`, `until` in ms,
-`preheat_h`).
+`preheat_h`, ab 0.63 `lights_off`, `alarm_mode`, `ventilation`).
 
 ## Neue Geräte (ab 0.55)
 

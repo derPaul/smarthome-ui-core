@@ -868,6 +868,7 @@ def _state(runtime: CoreRuntime) -> dict[str, Any]:
             "weekly_report",
             "monthly_report",
             "vacation",
+            "vacation2",
             "guard",
             "heatpump_cop",
             "energy_prices",
@@ -1772,6 +1773,11 @@ def ws_lights_ignore(
             vol.Optional("quiet"): bool,
             vol.Optional("until"): vol.Any(None, vol.Coerce(int)),
             vol.Optional("preheat_h"): vol.All(vol.Coerce(int), vol.Range(min=0, max=96)),
+            vol.Optional("lights_off"): bool,
+            vol.Optional("alarm_mode"): vol.In(["away", "vacation"]),
+            vol.Optional("ventilation"): vol.Any(
+                None, vol.All(vol.Coerce(int), vol.Range(min=0, max=3))
+            ),
         },
     }
 )

@@ -5,8 +5,13 @@ On (``switch.security_vacation`` or the dashboard):
 * **heating** – every climate entity that heats is set ``offset`` K lower (default 3), as well as
   the day setpoints of a heat pump's heating circuits (numbers like "Tagbetrieb Temperatursoll
   HK 1"); hot water down to ``hot_water`` °C (default 40) if its comfort setpoint is found,
+  Heat pumps get their eco (night) setpoints lowered too, and their own climate entity is left
+  alone so nothing goes down twice,
+* **ventilation** of a ventilation unit (selects/numbers like "Lüfterstufe Komfort/Eco") to
+  ``ventilation`` (``None`` = leave it),
+* **lights**: everything still on is switched off (``lights_off``),
 * **presence simulation** on (if set up),
-* **alarm** armed away (if Core runs the alarm and a panel is set),
+* **alarm** armed away or vacation (``alarm_mode``; if Core runs the alarm and a panel is set),
 * **notifications**: only what needs you even from afar (security, water, fridge, frost, internet,
   power) – the others are counted.
 
@@ -28,6 +33,7 @@ from typing import Any
 from homeassistant.const import EVENT_STATE_CHANGED
 from homeassistant.core import CALLBACK_TYPE, Event, HomeAssistant, callback
 from homeassistant.exceptions import HomeAssistantError
+from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.event import async_track_time_interval
 
 from .const import SIGNAL_DATA, SIGNAL_VACATION
@@ -44,6 +50,9 @@ DEFAULTS: dict[str, Any] = {
     "quiet": True,
     "until": None,
     "preheat_h": 24,
+    "lights_off": True,
+    "alarm_mode": "away",
+    "ventilation": None,
 }
 # what still comes as a push while away
 ALLOW = ("sec.", "ht.water", "hh.fridge", "gd.frost", "net.internet", "sys.power")
@@ -53,7 +62,24 @@ _DAY_SETPOINT = re.compile(
 _DHW_SETPOINT = re.compile(
     r"(tagbetrieb|komfortbetrieb|comfort).*warmwasser.*soll|warmwasser.*(komfort|tag).*soll"
 )
+_ECO_SETPOINT = re.compile(
+    r"(absenkbetrieb|ecobetrieb|eco_betrieb|nachtbetrieb|night).*temperatursoll.*hk"
+    r"|hk.*(absenk|eco|nacht).*soll"
+)
+_ECO_DHW_SETPOINT = re.compile(
+    r"(absenkbetrieb|ecobetrieb|eco_betrieb).*warmwasser.*soll|warmwasser.*(absenk|eco).*soll"
+)
+# ventilation levels per operating mode; not the boost ("Intensivlüftung") or measured values
+_VENT_LEVEL = re.compile(r"(lufter|luftungs|lufter_|luefter|lueftungs)\s?_?stufe")
+_VENT_SKIP = re.compile(r"intensiv|party|dauer|ansteuerung|volumenstrom")
 TICK_MINUTES = 15
+ARM_VACATION = 32  # AlarmControlPanelEntityFeature.ARM_VACATION
+_UMLAUT = str.maketrans({"ä": "a", "ö": "o", "ü": "u", "ß": "ss"})
+
+
+def _plain(text: str) -> str:
+    """Lower case without umlauts, so "Lüfterstufe" and "lufterstufe" match alike."""
+    return text.lower().translate(_UMLAUT)
 
 
 class Vacation:
@@ -137,6 +163,33 @@ class Vacation:
                 out.append(st.entity_id)
         return out
 
+    def _device(self, entity_id: str) -> str | None:
+        ent = er.async_get(self.hass).async_get(entity_id)
+        return ent.device_id if ent else None
+
+    def _vent_levels(self) -> list[str]:
+        out = []
+        for domain in ("select", "number"):
+            for st in self.hass.states.async_all(domain):
+                text = _plain(f"{st.entity_id} {st.attributes.get('friendly_name', '')}")
+                if not _VENT_LEVEL.search(text) or _VENT_SKIP.search(text):
+                    continue
+                if st.state in ("unavailable", "unknown"):
+                    continue
+                out.append(st.entity_id)
+        return out
+
+    async def _set_level(self, entity_id: str, value: Any) -> None:
+        if entity_id.startswith("select."):
+            st = self.hass.states.get(entity_id)
+            options = [str(o) for o in (st.attributes.get("options") or [])] if st else []
+            opt = str(int(value)) if isinstance(value, (int, float)) else str(value)
+            if options and opt not in options:
+                return
+            await self._call("select", "select_option", {"entity_id": entity_id, "option": opt})
+        else:
+            await self._call("number", "set_value", {"entity_id": entity_id, "value": float(value)})
+
     def _numbers(self, pattern: re.Pattern[str], exclude: str | None = None) -> list[str]:
         out = []
         for st in self.hass.states.async_all("number"):
@@ -164,21 +217,34 @@ class Vacation:
 
     async def _lower(self) -> None:
         cfg = self.settings()
-        prev: dict[str, float] = {}
-        for eid in self._climates():
-            st = self.hass.states.get(eid)
-            temp = float(st.attributes["temperature"])
-            low = max(float(st.attributes.get("min_temp", 5)), temp - float(cfg["offset"]))
-            prev[eid] = temp
-            await self._call("climate", "set_temperature", {"entity_id": eid, "temperature": low})
-        for eid in self._numbers(_DAY_SETPOINT, exclude="warmwasser"):
-            st = self.hass.states.get(eid)
-            val = float(st.state)
-            prev[eid] = val
-            low = max(float(st.attributes.get("min", 5)), val - float(cfg["offset"]))
-            await self._call("number", "set_value", {"entity_id": eid, "value": low})
+        prev: dict[str, Any] = {}
+        offset = float(cfg["offset"] or 0)
+        setpoints = self._numbers(_DAY_SETPOINT, exclude="warmwasser") + self._numbers(
+            _ECO_SETPOINT, exclude="warmwasser"
+        )
+        # a heat pump's own climate entity writes the same setpoint – don't lower it twice
+        hp_devices = {d for d in (self._device(e) for e in setpoints) if d}
+        if offset:
+            for eid in self._climates():
+                if self._device(eid) in hp_devices:
+                    continue
+                st = self.hass.states.get(eid)
+                temp = float(st.attributes["temperature"])
+                low = max(float(st.attributes.get("min_temp", 5)), temp - offset)
+                prev[eid] = temp
+                await self._call(
+                    "climate", "set_temperature", {"entity_id": eid, "temperature": low}
+                )
+            for eid in dict.fromkeys(setpoints):
+                st = self.hass.states.get(eid)
+                val = float(st.state)
+                prev[eid] = val
+                low = max(float(st.attributes.get("min", 5)), val - offset)
+                await self._call("number", "set_value", {"entity_id": eid, "value": low})
         if cfg["hot_water"]:
-            for eid in self._numbers(_DHW_SETPOINT):
+            for eid in dict.fromkeys(
+                self._numbers(_DHW_SETPOINT) + self._numbers(_ECO_DHW_SETPOINT)
+            ):
                 st = self.hass.states.get(eid)
                 val = float(st.state)
                 if val > float(cfg["hot_water"]):
@@ -186,6 +252,17 @@ class Vacation:
                     await self._call(
                         "number", "set_value", {"entity_id": eid, "value": float(cfg["hot_water"])}
                     )
+        if cfg.get("ventilation") is not None:
+            for eid in self._vent_levels():
+                st = self.hass.states.get(eid)
+                try:
+                    cur = float(st.state)
+                except ValueError:
+                    continue
+                if cur == float(cfg["ventilation"]):
+                    continue
+                prev[eid] = cur
+                await self._set_level(eid, cfg["ventilation"])
         self.data["prev"] = prev
 
     async def _restore(self) -> None:
@@ -196,6 +273,8 @@ class Vacation:
                 )
             elif eid.startswith("number."):
                 await self._call("number", "set_value", {"entity_id": eid, "value": val})
+            elif eid.startswith("select."):
+                await self._set_level(eid, val)
         self.data["prev"] = {}
 
     @callback
@@ -244,14 +323,25 @@ class Vacation:
         if on:
             self.data.update({"on": True, "since": now_ms(), "suppressed": 0, "preheated": False})
             await self._lower()
+            if cfg.get("lights_off"):
+                lights = [
+                    st.entity_id for st in self.hass.states.async_all("light") if st.state == "on"
+                ]
+                if lights:
+                    await self._call("light", "turn_off", {"entity_id": lights})
             if cfg["sim"] and getattr(self.sim, "configured", False):
                 self.data["sim_was"] = bool(self.sim.enabled)
                 self.sim.set_enabled(True)
             if cfg["alarm"] and getattr(self.alarm, "panel", None):
                 st = self.hass.states.get(self.alarm.panel)
                 if st is not None and st.state == "disarmed":
+                    service = "alarm_arm_away"
+                    if cfg.get("alarm_mode") == "vacation" and (
+                        int(st.attributes.get("supported_features") or 0) & ARM_VACATION
+                    ):
+                        service = "alarm_arm_vacation"
                     await self._call(
-                        "alarm_control_panel", "alarm_arm_away", {"entity_id": self.alarm.panel}
+                        "alarm_control_panel", service, {"entity_id": self.alarm.panel}
                     )
             self._save()
             return
